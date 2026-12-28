@@ -10,10 +10,13 @@ from dataclasses import dataclass
 import torch
 import torch.nn as nn
 from torch import distributed as dist
+from torch.distributed.fsdp import ShardedStateDictConfig, StateDictType
 from torch.distributed.fsdp._common_utils import (
+    _FSDPState,
     _get_param_to_fqns,
     _override_module_mixed_precision,
 )
+from torch.distributed.fsdp._state_dict_utils import _replace_with_full_state_dict_type
 from torch.distributed.utils import _apply_to_tensors, _replace_by_prefix
 from torch.testing._internal.common_device_type import instantiate_device_type_tests
 from torch.testing._internal.common_utils import (
@@ -225,6 +228,20 @@ class TestUtilsGeneric(TestCase):
         self.assertEqual(model2.lin._wrap_overrides, {"mixed_precision": None})
         self.assertNotIn("custom_key", model2.lin._wrap_overrides)
         self.assertIsNot(model1.lin._wrap_overrides, model2.lin._wrap_overrides)
+
+    def test_replace_with_full_state_dict_type_restores_on_exception(self):
+        state = _FSDPState()
+        config = ShardedStateDictConfig()
+        state._state_dict_config = config
+        state._state_dict_type = StateDictType.SHARDED_STATE_DICT
+
+        with self.assertRaisesRegex(RuntimeError, "boom"):
+            with _replace_with_full_state_dict_type(state):
+                self.assertEqual(state._state_dict_type, StateDictType.FULL_STATE_DICT)
+                raise RuntimeError("boom")
+
+        self.assertEqual(state._state_dict_type, StateDictType.SHARDED_STATE_DICT)
+        self.assertIs(state._state_dict_config, config)
 
 
 instantiate_device_type_tests(TestUtils, globals(), except_for="cpu", allow_xpu=True)
